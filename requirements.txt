@@ -2,3 +2,4 @@ streamlit
 fpdf
 google-genai
 supabase
+tavily-python
