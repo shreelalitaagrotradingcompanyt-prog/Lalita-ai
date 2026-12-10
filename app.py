@@ -1,1 +1,280 @@
+import streamlit as st
+import re
+import json
+import time
+import hashlib
+import pandas as pd
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+from fpdf import FPDF
+from google import genai
+from supabase import create_client
+from tavily import TavilyClient
 
+# ============================================================
+# 1. APP CONFIGURATION
+# ============================================================
+
+st.set_page_config(page_title="LALITA AI", page_icon="🧅", layout="wide")
+
+st.title("SHREE LALITA AGRO EXPORT")
+st.subheader("LALITA AI - Global Business Intelligence 🚀")
+
+COMPANY_NAME = "SHREE LALITA AGRO EXPORT"
+COMPANY_PHONE = "+91 9270049791"
+COMPANY_EMAIL = "shreelalitaagrotradingcompanyt@gmail.com"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+# ============================================================
+# 2. API CONNECTIONS
+# ============================================================
+
+@st.cache_resource
+def get_gemini_client():
+    key = st.secrets.get("GEMINI_API_KEY")
+    return genai.Client(api_key=key) if key else None
+
+@st.cache_resource
+def get_tavily_client():
+    key = st.secrets.get("TAVILY_API_KEY")
+    return TavilyClient(api_key=key) if key else None
+
+@st.cache_resource
+def get_supabase_client():
+    url = st.secrets.get("SUPABASE_URL")
+    key = st.secrets.get("SUPABASE_KEY")
+    return create_client(url, key) if url and key else None
+
+try:
+    client = get_gemini_client()
+    tavily = get_tavily_client()
+    supabase = get_supabase_client()
+except Exception as e:
+    st.error(f"Connection error: {e}")
+
+def ask_ai(prompt):
+    if client is None:
+        raise RuntimeError("Gemini API is not connected.")
+    response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+    if not response or not response.text:
+        raise RuntimeError("Gemini returned an empty response.")
+    return response.text.strip()
+
+# ============================================================
+# 3. MASTER BUYER HUNTER LOGIC (11 IDEAS)
+# ============================================================
+
+def search_web(query, max_results=5):
+    if tavily is None: raise RuntimeError("Tavily API is not connected.")
+    response = tavily.search(query=query, search_depth="advanced", max_results=max_results)
+    return response.get("results", [])
+
+def collect_search_results(queries, max_results=5):
+    all_results = []
+    seen_urls = set()
+    progress = st.progress(0)
+    status = st.empty()
+
+    for index, query in enumerate(queries):
+        status.info(f"Searching {index + 1}/{len(queries)}: {query}")
+        try:
+            results = search_web(query, max_results=max_results)
+            for result in results:
+                url = (result.get("url") or "").strip()
+                if not url or url in seen_urls: continue
+                seen_urls.add(url)
+                all_results.append({
+                    "query": query,
+                    "title": result.get("title", ""),
+                    "url": url,
+                    "content": result.get("content", "")
+                })
+        except Exception:
+            pass
+        progress.progress((index + 1) / max(1, len(queries)))
+        time.sleep(0.25)
+    status.success(f"Search complete: {len(all_results)} unique sources.")
+    return all_results
+
+def prepare_source_context(results):
+    chunks = []
+    for item in results:
+        chunks.append(f"SOURCE URL: {item.get('url', '')}\nCONTENT:\n{item.get('content', '')[:2000]}")
+    return "\n\n".join(chunks)
+
+def extract_buyers_from_batch(results, target_location):
+    if not results: return []
+    source_context = prepare_source_context(results)
+    prompt = f"""
+You are LALITA AI, an expert B2B intelligence agent for {COMPANY_NAME}.
+Analyze these public search results for {target_location}.
+Extract companies that BUY onions (importers, wholesalers, mandis, food factories).
+Bypass hidden numbers by looking for GST numbers, LinkedIn, or company websites in the text.
+
+Never invent data. Return ONLY a valid JSON array. No extra text.
+Format each item:
+{{
+  "company_name": "",
+  "location": "",
+  "phone_email": "Extract direct number/email or write 'Hidden'",
+  "requirement": "What do they need?",
+  "verification_status": "VERIFIED/POTENTIAL",
+  "pitch": "Write a 2-line WhatsApp/Email pitch from Datta selling Indian onions."
+}}
+
+DATA:
+{source_context}
+"""
+    cleaned = ask_ai(prompt)
+    cleaned = re.sub(r"^```(?:json)?", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"```$", "", cleaned).strip()
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start < 0 or end < 0: raise ValueError("No JSON array found")
+    return json.loads(cleaned[start:end + 1])
+
+def save_to_supabase(buyers):
+    if supabase is None: return 0
+    saved = 0
+    for b in buyers:
+        try:
+            supabase.table("memory").insert({
+                "name": b.get("company_name", "Unknown"),
+                "details": f"Loc: {b.get('location', '')}, Contact: {b.get('phone_email', '')}, Req: {b.get('requirement', '')}, Pitch: {b.get('pitch', '')}"
+            }).execute()
+            saved += 1
+        except Exception:
+            pass
+    return saved
+
+# ============================================================
+# 4. MAIN TABS
+# ============================================================
+
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["Buyer Hunter 🕵️", "Quotation 📝", "Marketing 📢", "Memory 🧠", "Invoice 🧾"])
+
+with tab1:
+    st.header("👹 Master Buyer Hunter (11 Strategies)")
+    
+    target_loc = st.text_input("State/City or Country (e.g., Maharashtra, Dubai)", key="hunt_loc")
+    
+    strategies = st.multiselect(
+        "Select Strategies",
+        [
+            "1. Domestic Mandi & Arhtiya",
+            "2. FMCG/Supermart Buyers",
+            "3. Food Factories",
+            "4. PDF Dorking",
+            "5. Competitor Jasoosi",
+            "6. Job Portal Trick",
+            "7. Gmail/WhatsApp Dork",
+            "8. Customs Data",
+            "9. GST Bypass (Hidden Numbers)"
+        ],
+        default=["1. Domestic Mandi & Arhtiya", "9. GST Bypass (Hidden Numbers)"],
+        key="hunt_strat"
+    )
+    
+    max_records = st.selectbox("Max Buyers to fetch", [5, 10, 20], index=0, key="max_rec")
+
+    if st.button("🌍 Start Global Hunt", type="primary"):
+        if target_loc and strategies:
+            queries = []
+            for s in strategies:
+                if "1." in s: queries.append(f"onion wholesaler OR arhtiya in {target_loc} mandi contact number")
+                if "2." in s: queries.append(f"supermarket procurement manager onion {target_loc} contact")
+                if "3." in s: queries.append(f"food processing factory chips pickle onion buyer {target_loc} contact email")
+                if "4." in s: queries.append(f"onion importer OR buyer {target_loc} filetype:pdf contact email phone")
+                if "5." in s: queries.append(f"top onion export companies {target_loc} buyer client list contact")
+                if "6." in s: queries.append(f"onion procurement manager hiring {target_loc} linkedin phone")
+                if "7." in s: queries.append(f"onion buyer {target_loc} \"@gmail.com\" OR \"wa.me/\"")
+                if "8." in s: queries.append(f"onion import {target_loc} \"bill of lading\" OR \"customs data\"")
+                if "9." in s: queries.append(f"indiamart onion buyer {target_loc} GST number contact")
+
+            with st.spinner("Scanning with selected strategies..."):
+                search_results = collect_search_results(queries, max_results=3)
+            
+            if search_results:
+                with st.spinner("AI is extracting data and bypassing hidden numbers..."):
+                    buyers = extract_buyers_from_batch(search_results, target_loc)[:max_records]
+                    st.session_state['hunted_buyers'] = buyers
+            else:
+                st.error("No data found.")
+
+    if "hunted_buyers" in st.session_state and st.session_state.hunted_buyers:
+        st.divider()
+        st.subheader("🎯 Extracted Leads")
+        
+        df = pd.DataFrame(st.session_state.hunted_buyers)
+        if not df.empty:
+            st.dataframe(df, use_container_width=True)
+            
+            if st.button("💾 Save All to Database"):
+                saved = save_to_supabase(st.session_state.hunted_buyers)
+                st.success(f"{saved} buyers saved to Supabase!")
+
+with tab2:
+    st.header("Quotation Generator 📝")
+    quote_buyer = st.text_input("Buyer Name", key="q_buyer")
+    quote_size = st.selectbox("Onion Size", ["25mm", "35mm", "45mm", "55mm+"], key="q_size")
+    quote_currency = st.selectbox("Type", ["INR", "USD"], key="q_curr")
+    quote_rate = st.text_input("Rate", key="q_rate")
+    
+    if st.button("Generate Quotation", key="btn_quote"):
+        if quote_buyer and quote_rate:
+            res = ask_ai(f"Quote {quote_buyer}, {quote_size}, {quote_rate}/{quote_currency}. Exporter: {COMPANY_NAME}")
+            st.markdown(res)
+
+with tab3:
+    st.header("Marketing Manager 📢")
+    marketing_topic = st.text_input("Topic", key="m_topic")
+    if st.button("Generate Posts", key="btn_market"):
+        if marketing_topic:
+            res = ask_ai(f"Write Insta/FB posts for {COMPANY_NAME}. Topic: {marketing_topic}.")
+            st.markdown(res)
+
+with tab4:
+    st.header("Business Memory 🧠")
+    memory_action = st.radio("Action", ["Save", "Ask"], key="mem_act")
+    memory_name = st.text_input("Name/Query", key="mem_name")
+    memory_details = st.text_area("Details (Save only)", key="mem_det")
+    
+    if st.button("Submit", key="btn_mem"):
+        if memory_action == "Save":
+            supabase.table("memory").insert({"name": memory_name, "details": memory_details}).execute()
+            st.success("Saved!")
+        else:
+            res = supabase.table("memory").select("*").limit(200).execute()
+            all_data = "\n".join([f"{r.get('name')}: {r.get('details')}" for r in res.data])
+            st.markdown(ask_ai(f"Data: {all_data}. Query: {memory_name}"))
+
+with tab5:
+    st.header("Invoice Generator 🧾")
+    inv_buyer = st.text_input("Buyer Name", key="i_buyer")
+    inv_size = st.text_input("Size/Product", key="i_size")
+    inv_qty = st.text_input("Quantity (Tons)", key="i_qty")
+    inv_curr = st.selectbox("Type", ["INR", "USD"], key="i_curr")
+    inv_rate = st.text_input("Rate", key="i_rate")
+    
+    if st.button("Generate PDF", key="btn_pdf"):
+        try:
+            qty = float(inv_qty)
+            rate = float(inv_rate)
+            total = qty * 1000 * rate if inv_curr == "INR" else qty * rate
+            
+            pdf = FPDF()
+            pdf.add_page()
+            pdf.set_font("Arial", "B", 16)
+            pdf.cell(0, 12, txt=COMPANY_NAME, ln=1, align="C")
+            pdf.set_font("Arial", size=11)
+            pdf.cell(0, 9, txt=f"Buyer: {inv_buyer}", ln=1)
+            pdf.cell(0, 9, txt=f"Size: {inv_size}", ln=1)
+            pdf.cell(0, 9, txt=f"Qty: {qty} MT", ln=1)
+            pdf.cell(0, 9, txt=f"Rate: {rate} {inv_curr}", ln=1)
+            pdf.cell(0, 9, txt=f"Total: {total:,.2f}", ln=1)
+            
+            pdf_bytes = bytes(pdf.output(dest="S"))
+            st.success("Invoice Generated!")
+            st.download_button("Download PDF", data=pdf_bytes, file_name=f"Invoice_{inv_buyer}.pdf")
+        except Exception as e:
+            st.error(f"Error: {e}")
