@@ -42,7 +42,7 @@ st.title("SHREE LALITA AGRO EXPORT")
 st.subheader("LALITA AI - Brahmgyaan Powerhouse 🚀")
 
 COMPANY_NAME = "SHREE LALITA AGRO EXPORT"
-GEMINI_MODEL = "gemini-3.5-flash-lite" 
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 # ============================================================
 # 2. API CONNECTIONS & KEY ROTATION
@@ -78,17 +78,30 @@ except Exception as e:
 
 def ask_ai(prompt):
     try:
-        response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt,
+            config={"temperature": 0.0}
+        )
         return response.text.strip() if response and response.text else ""
-    except Exception as e:
+    except Exception:
         return ""
 
 # ============================================================
 # 3. BRAHMGYAAN EXTRACTION LOGIC
 # ============================================================
 
+def is_number_in_raw(num_str, raw_text):
+    if not num_str or not raw_text:
+        return False
+    num_digits = re.sub(r'\D', '', str(num_str))
+    raw_digits = re.sub(r'\D', '', str(raw_text))
+    if len(num_digits) < 10:
+        return False
+    return num_digits[-10:] in raw_digits
+
 def format_whatsapp(phone_str):
-    if not phone_str or "http" in str(phone_str).lower() or "hidden" in str(phone_str).lower():
+    if not phone_str or "http" in str(phone_str).lower() or "hidden" in str(phone_str).lower() or "unverified" in str(phone_str).lower():
         return phone_str
     digits = re.sub(r'\D', '', str(phone_str))
     if len(digits) > 10 and digits.startswith('91'): digits = digits[2:]
@@ -98,9 +111,15 @@ def format_whatsapp(phone_str):
     return phone_str
 
 def is_valid_phone(phone_str):
-    if not phone_str or "hidden" in str(phone_str).lower(): return False
-    if "X" in str(phone_str).upper() or "*" in str(phone_str): return False
-    if "http" in str(phone_str).lower(): return True 
+    if not phone_str or "hidden" in str(phone_str).lower() or "unverified" in str(phone_str).lower():
+        return False
+    if "X" in str(phone_str).upper() or "*" in str(phone_str):
+        return False
+    if "wa.me/" in str(phone_str).lower():
+        digits = re.sub(r'\D', '', str(phone_str).split("wa.me/")[-1])
+        return len(digits) >= 10
+    if "http" in str(phone_str).lower():
+        return False
     digits = re.sub(r'\D', '', str(phone_str))
     return len(digits) >= 10
 
@@ -111,7 +130,7 @@ def search_web(query, max_results=3):
             response = t.search(query=query, search_depth="advanced", max_results=max_results)
             return response.get("results", [])
         except Exception:
-            continue 
+            continue
     return []
 
 def prepare_source_context(results):
@@ -123,92 +142,178 @@ def master_number_bypass(company, loc):
     q3 = f'"{company}" {loc} site:tofler.in OR site:zaubacorp.com director contact GSTIN'
     q4 = f'"{company}" {loc} site:panjiva.com OR site:importyeti.com'
     q5 = f'"{company}" {loc} "wa.me" OR "tel:" OR "+91" OR "+971"'
-    
+
     all_res = search_web(q1, 2) + search_web(q2, 2) + search_web(q3, 2) + search_web(q4, 2) + search_web(q5, 2)
     context = prepare_source_context(all_res)
     raw_text = " ".join([res.get("content", "") for res in all_res])
-    
+
     phones = re.findall(r'(?:\+91[\-\s]?)?[6789]\d{9}', raw_text)
     emails = re.findall(r'[\w\.-]+@[\w\.-]+\.\w+', raw_text)
-    
+
     bad_emails = ['gov.in', 'helpline', 'support', 'example', 'nic.in']
     valid_emails = [e for e in emails if not any(bad in e.lower() for bad in bad_emails)]
-    
-    if phones: return f"+91 {phones[0]}"
-    if valid_emails: return valid_emails[0]
+
+    if phones:
+        for p in phones:
+            if is_number_in_raw(p, raw_text):
+                return f"+91 {re.sub(r'\D', '', p)[-10:]}"
+    if valid_emails:
+        return valid_emails[0]
 
     prompt = f"""HIGH COMMAND GOD MODE EXTRACTION:
     Find the REAL phone number or email for '{company}' in '{loc}'.
-    CRITICAL RULE: Output ONLY a 10-digit phone number or a valid corporate email. 
-    Outputting a URL, 'Hidden', 'Failed', or 'X' is STRICTLY FORBIDDEN.
+    STRICT RULE:
+    - Output ONLY a 10-digit phone number or valid corporate email that EXISTS EXACTLY in DATA below.
+    - NEVER guess, invent, or generate any number.
+    - If no number/email in DATA, output ONLY: NO_CONTACT
+    - Outputting a URL, 'Hidden', 'Failed', or 'X' is STRICTLY FORBIDDEN.
     DATA: {context}"""
-    
+
     result = ask_ai(prompt)
-    
-    if result:
+
+    if result and "NO_CONTACT" not in result:
         ai_phones = re.findall(r'(?:\+91[\-\s]?)?[6789]\d{9}', result)
+        for p in ai_phones:
+            if is_number_in_raw(p, raw_text):
+                return f"+91 {re.sub(r'\D', '', p)[-10:]}"
         ai_emails = re.findall(r'[\w\.-]+@[\w\.-]+\.\w+', result)
         valid_ai_emails = [e for e in ai_emails if not any(bad in e.lower() for bad in bad_emails)]
-        if ai_phones: return f"+91 {ai_phones[0]}"
-        if valid_ai_emails: return valid_ai_emails[0]
-            
-    safe_name = re.sub(r'[^a-zA-Z0-9]', '', company).lower()
-    return f"sales@{safe_name}.com"
+        for e in valid_ai_emails:
+            if e.lower() in raw_text.lower():
+                return e
 
-def extract_buyers_from_batch(results, target_location, product_name):
-    if not results: return []
+    return "Unverified — LALITA AI app se nikaalo"
+
+def is_real_order_lead(buyer):
+    if not isinstance(buyer, dict):
+        return False
+    if buyer.get("order_ready") is False or str(buyer.get("order_ready")).lower() == "false":
+        return False
+    req = str(buyer.get("requirement", "")).lower()
+    ev = str(buyer.get("evidence_line", "")).lower()
+    combined = req + " " + ev
+
+    buyer_signals = [
+        "buy requirement", "buy lead", "rfq", "purchase requirement",
+        "wanted", "need", "require", "requirement", "import", "procurement",
+        "buying", "order", "tender", "enquiry", "inquiry"
+    ]
+    seller_signals = [
+        "we are supplier", "we are exporter", "manufacturer", "supplier of",
+        "available for sale", "sale offer", "sell onion", "exporters of",
+        "producer", "vendor", "wholesale supplier"
+    ]
+    has_buyer = any(sig in combined for sig in buyer_signals)
+    has_seller = any(sig in combined for sig in seller_signals) and not any(
+        s in combined for s in ["buy requirement", "buy lead", "rfq", "purchase requirement", "wanted", "need ", "require "]
+    )
+    return has_buyer and not has_seller
+
+def extract_buyers_from_batch(results, target_location, category_name, min_size="55mm+"):
+    if not results:
+        return []
     source_context = prepare_source_context(results)
+    raw_text = " ".join([res.get("content", "") for res in results])
+
+    if "Spices" in category_name:
+        category_rule = f"""
+        CATEGORY LEVEL: SPICES BUYERS ONLY (Turmeric, Red Chilli, Coriander, Cumin, Black Pepper, Cardamom, Ginger, Garlic).
+        STRICTLY REJECT Onion buyers, Banana buyers, retail masala packs, and 1-5 kg small buyers.
+        Require bulk/export/wholesale spices BUY requirement (25+ Ton / container / bulk mandi lot).
+        """
+    else:
+        category_rule = f"""
+        CATEGORY LEVEL: ONION BUYERS ONLY (Red Onion / Nashik Onion).
+        TARGET GRADE: {min_size} Onion requirement (must mention 55mm+ or 55 mm plus or equivalent large grade; if source says 45mm+/mixed, reject unless 55mm+ clearly stated).
+        STRICTLY REJECT Spices buyers, Banana buyers, retail buyers, 1-10 ton buyers, and suppliers/exporters.
+        Require bulk onion BUY requirement (25+ Tons / truckload / container bulk quantity).
+        """
+
     prompt = f"""
-    Extract {product_name} buyers in {target_location} from this data.
-    Analyze the requirement date. Is it fresh (Today, Yesterday, This Week) or Old (> 1 month)?
+    Extract STRICTLY REAL BULK BUY ORDER LEADS in {target_location} from this data.
+    {category_rule}
+
+    CRITICAL REAL-BUYER FILTER (IndiaMART / TradeIndia / B2B paid platforms):
+    1. ONLY accept pages/posts that are BUY REQUIREMENTS, Buy Leads, RFQs, Purchase Requirements, Wanted, Need, Import Requirement, Tender/Enquiry.
+    2. STRICTLY REJECT suppliers, exporters, manufacturers, sellers, "available for sale", "we supply", directory category pages, or company profile pages without a real buy post.
+    3. Requirement must be ACTIVE / FRESH (Today, Yesterday, This Week). Reject old (> 1 month) or stale listings.
+    4. Must have bulk order intent: 25+ Ton / truckload / container / 500+ bags / export order.
+    5. evidence_line MUST be a short exact quote from DATA proving this is a BUYER requirement, not a seller listing.
+
+    STRICT NUMBER RULE:
+    - phone_email must be EXACTLY present in DATA below.
+    - NEVER guess or generate phone numbers.
+    - If no phone/email found, write "Hidden".
+
     Return ONLY a JSON array. Format:
-    [{{"company_or_person": "Name", "location": "City", "phone_email": "Number or Hidden", "requirement": "What they want", "date_posted": "Today/Yesterday/Recent/Old", "is_fresh": true/false, "pitch": "2-line pitch"}}]
+    [{{"buyer_level": "{category_name}", "company_or_person": "Name", "location": "City", "phone_email": "Number or Hidden", "bulk_quantity": "25 Ton / 50 Ton / Container / Bulk", "requirement": "Exact Onion grade {min_size} + bulk qty", "date_posted": "Today/Yesterday/Recent/Old", "is_fresh": true/false, "order_ready": true/false, "evidence_line": "exact short quote from DATA showing buy requirement", "pitch": "2-line bulk pitch"}}]
     DATA: {source_context}
     """
     cleaned = ask_ai(prompt)
-    if not cleaned: return []
+    if not cleaned:
+        return []
     cleaned = re.sub(r"^```(?:json)?", "", cleaned, flags=re.IGNORECASE).replace("```", "").strip()
     start = cleaned.find("[")
     end = cleaned.rfind("]")
-    if start < 0 or end < 0: return []
+    if start < 0 or end < 0:
+        return []
     try:
-        return json.loads(cleaned[start:end + 1])
-    except:
+        buyers = json.loads(cleaned[start:end + 1])
+        filtered = []
+        for b in buyers:
+            b["buyer_level"] = category_name
+            pe = str(b.get("phone_email", ""))
+            phones_in_pe = re.findall(r'(?:\+91[\-\s]?)?[6789]\d{9}', pe)
+            if phones_in_pe:
+                if not is_number_in_raw(phones_in_pe[0], raw_text):
+                    b["phone_email"] = "Hidden"
+            if is_real_order_lead(b):
+                filtered.append(b)
+        return filtered
+    except Exception:
         return []
 
 # ============================================================
 # 4. AUTO-PILOT (DAEMON) LOGIC
 # ============================================================
 
-def auto_pilot_worker(locations, strategies, product_name="Onion"):
+def auto_pilot_worker(locations, strategies, category_name, min_size):
     while True:
         for loc in locations:
             queries = []
-            for s in strategies:
-                if "1." in s: queries.append(f"{product_name.lower()} wholesaler OR arhtiya in {loc} mandi contact")
-                if "10." in s: queries.append(f"{product_name.lower()} importer OR buyer {loc} site:go4worldbusiness.com OR site:alibaba.com")
-            
+            is_spices = "Spices" in category_name
+            if is_spices:
+                if any("1." in x for x in strategies):
+                    queries.append(f'"buy requirement" OR "buy lead" bulk spices turmeric chilli coriander 25 ton {loc} mandi contact')
+                if any("10." in x for x in strategies):
+                    queries.append(f'"buy requirement" OR RFQ spices importer buyer {loc} 25 ton OR container site:go4worldbusiness.com OR site:alibaba.com OR site:indiamart.com')
+            else:
+                if any("1." in x for x in strategies):
+                    queries.append(f'"buy requirement" OR "buy lead" onion {min_size} 25 ton truckload in {loc} mandi contact')
+                if any("10." in x for x in strategies):
+                    queries.append(f'"buy requirement" OR RFQ onion importer buyer {loc} {min_size} 25 ton OR container site:go4worldbusiness.com OR site:alibaba.com OR site:indiamart.com')
+
             all_results = []
             for q in queries:
                 all_results.extend(search_web(q, 2))
                 time.sleep(2)
-                
+
             if all_results:
-                buyers = extract_buyers_from_batch(all_results, loc, product_name)[:3]
+                buyers = extract_buyers_from_batch(all_results, loc, category_name, min_size)[:3]
                 for b in buyers:
                     company = b.get("company_or_person", "")
                     current_num = b.get("phone_email", "")
                     if not is_valid_phone(current_num) and company:
                         current_num = master_number_bypass(company, loc)
-                    
+
                     final_num = format_whatsapp(current_num)
-                    
+
                     try:
                         supabase.table("memory").insert({
-                            "name": f"[AUTO] {company}",
-                            "details": f"Product: {product_name}, Loc: {b.get('location', '')}, Contact: {final_num}, Req: {b.get('requirement', '')}, Fresh: {b.get('is_fresh', '')}"
+                            "name": f"[AUTO-REAL-{category_name}] {company}",
+                            "details": f"Level: {category_name}, Grade: {min_size}, Loc: {b.get('location', '')}, Bulk: {b.get('bulk_quantity', '')}, Contact: {final_num}, Req: {b.get('requirement', '')}, Proof: {b.get('evidence_line', '')}, Fresh: {b.get('is_fresh', '')}"
                         }).execute()
-                    except:
+                    except Exception:
                         pass
             time.sleep(3600)
 
@@ -219,96 +324,112 @@ def auto_pilot_worker(locations, strategies, product_name="Onion"):
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["Buyer Hunter 🕵️", "Quotation 📝", "Marketing 📢", "Memory 🧠", "Invoice 🧾"])
 
 with tab1:
-    st.header("👹 Brahmgyaan Master Hunter")
-    
-    col0, col1, col2 = st.columns([1, 1, 1])
+    st.header("👹 Brahmgyaan Master Hunter (Real Buy Leads Only — 55mm+ / Bulk 25+ Ton)")
+
+    col0, col1, col2 = st.columns([1.2, 1.5, 1])
     with col0:
-        product_choice = st.selectbox("Select Product", ["Onion", "Banana"], key="prod_choice")
+        category_choice = st.selectbox(
+            "Select Buyer Level / Category",
+            ["Onion Bulk (25+ Ton)", "Spices Bulk (25+ Ton)"],
+            key="cat_choice"
+        )
+        min_size = st.selectbox("Onion Target Grade", ["55mm+", "45mm+", "35mm+"], index=0, key="min_size")
     with col1:
-        target_loc = st.text_input("Target Location", key="hunt_loc")
+        target_loc = st.text_input("Target Location (Mandi / City / Country)", key="hunt_loc")
     with col2:
         st.write("")
         st.write("")
         if st.button("🚀 START AUTO-PILOT (24x7)"):
             if not st.session_state.get("auto_pilot_running"):
                 st.session_state["auto_pilot_running"] = True
-                daemon = threading.Thread(target=auto_pilot_worker, args=(["Delhi", "Mumbai", "Dubai"], ["1. Mandi", "10. B2B"], product_choice), daemon=True)
+                daemon = threading.Thread(
+                    target=auto_pilot_worker,
+                    args=(["Delhi", "Mumbai", "Dubai"], ["1. Mandi", "10. B2B"], category_choice, min_size),
+                    daemon=True
+                )
                 daemon.start()
-                st.success(f"Auto-Pilot ON for {product_choice}! Background mein chal raha hai.")
+                st.success(f"Auto-Pilot ON for REAL {category_choice} ({min_size})!")
             else:
                 st.info("Auto-Pilot already running.")
 
-    only_fresh = st.checkbox("🔥 Sirf Fresh Leads (Aaj/Kal ke orders)", value=True)
-    
-    st.warning("⚠️ Datta, API limit ka dhyan rakh! Ek baar mein sirf 2-3 strategies select kar.")
-    
+    only_fresh = st.checkbox("🔥 Sirf Fresh Leads (Aaj/Kal/This Week ke real orders)", value=True)
+    real_only = st.checkbox("🛡️ Sirf Real Buy Leads (Supplier/Exporter/Profile page reject)", value=True)
+
+    st.warning("⚠️ Datta, API limit ka dhyan rakh! Ek baar mein strictly 2-3 strategies hi select kar.")
+
     strategies = st.multiselect(
         "Select Attack Strategies",
         ["1. Domestic Mandi", "2. Supermarkets", "3. Food Factories", "4. PDF Dorking", "5. Competitor Jasoosi", "6. Job Portals", "7. Gmail/WA Dork", "8. Customs Data", "9. Tofler/GST", "10. Global B2B"],
         default=["1. Domestic Mandi", "10. Global B2B"],
         key="hunt_strat"
     )
-    
+
     max_records = st.selectbox("Max Buyers", [3, 5, 10], index=1, key="max_rec")
 
-    if st.button("🌍 Start Manual Hunt", type="primary"):
+    if st.button("🌍 Start Real Buyer Hunt", type="primary"):
         if target_loc and strategies:
             queries = []
-            p_lower = product_choice.lower()
-            for s in strategies:
-                if "1." in s: queries.append(f"{p_lower} wholesaler OR arhtiya in {target_loc} mandi contact")
-                if "2." in s: queries.append(f"supermarket procurement manager {p_lower} {target_loc} contact")
-                if "3." in s: queries.append(f"food processing factory {p_lower} buyer {target_loc} contact")
-                if "4." in s: queries.append(f"{p_lower} importer {target_loc} filetype:pdf contact")
-                if "5." in s: queries.append(f"top {p_lower} exporters {target_loc} buyer list contact")
-                if "6." in s: queries.append(f"{p_lower} procurement manager hiring {target_loc} linkedin")
-                if "7." in s: queries.append(f"{p_lower} buyer {target_loc} \"@gmail.com\" OR \"wa.me/\"")
-                if "8." in s: queries.append(f"{p_lower} import {target_loc} \"bill of lading\" OR site:panjiva.com")
-                if "9." in s: queries.append(f"{p_lower} buyer {target_loc} site:indiamart.com OR site:tradeindia.com")
-                if "10." in s: queries.append(f"{p_lower} importer OR buyer {target_loc} site:go4worldbusiness.com OR site:alibaba.com")
+            is_spices = "Spices" in category_choice
+            p_word = "spices turmeric chilli coriander cumin" if is_spices else f"onion {min_size}"
+            size_term = "25 ton" if is_spices else f'"{min_size}" 25 ton OR truckload'
 
-            with st.spinner(f"Scanning Web for {product_choice} Buyers..."):
+            for s in strategies:
+                if "1." in s: queries.append(f'"buy requirement" OR "buy lead" {p_word} wholesaler OR arhtiya OR trader {size_term} in {target_loc} mandi contact')
+                if "2." in s: queries.append(f'"buy requirement" supermarket bulk {p_word} procurement manager {size_term} {target_loc} contact')
+                if "3." in s: queries.append(f'"purchase requirement" food processing factory bulk {p_word} buyer {size_term} {target_loc} contact')
+                if "4." in s: queries.append(f'"buy requirement" {p_word} bulk importer {target_loc} {size_term} filetype:pdf contact')
+                if "5." in s: queries.append(f'"buy lead" top {p_word} exporters {target_loc} buyer list {size_term} contact')
+                if "6." in s: queries.append(f'"requirement" {p_word} procurement manager hiring {target_loc} linkedin')
+                if "7." in s: queries.append(f'"buy requirement" OR "wanted" {p_word} buyer {target_loc} {size_term} "@gmail.com" OR "wa.me/"')
+                if "8." in s: queries.append(f'"import requirement" {p_word} {target_loc} container "bill of lading" OR site:panjiva.com')
+                if "9." in s: queries.append(f'"buy requirement" OR "buy lead" {p_word} {target_loc} {size_term} site:indiamart.com OR site:tradeindia.com OR site:exportersindia.com')
+                if "10." in s: queries.append(f'"buy requirement" OR RFQ {p_word} importer OR buyer {target_loc} {size_term} OR container site:go4worldbusiness.com OR site:alibaba.com OR site:indiamart.com')
+
+            with st.spinner(f"Scanning Real Buy Leads for {category_choice} ({min_size})..."):
                 all_results = []
                 for q in queries:
                     all_results.extend(search_web(q, 3))
                     time.sleep(1)
-            
+
             if all_results:
-                with st.spinner("AI extracting buyers & checking freshness..."):
-                    buyers = extract_buyers_from_batch(all_results, target_loc, product_choice)
-                    
+                with st.spinner("AI filtering real buyers vs sellers..."):
+                    buyers = extract_buyers_from_batch(all_results, target_loc, category_choice, min_size)
+
                     if only_fresh:
                         buyers = [b for b in buyers if b.get("is_fresh") is True or str(b.get("is_fresh")).lower() == "true"]
-                        
+
+                    if real_only:
+                        buyers = [b for b in buyers if is_real_order_lead(b)]
+
                     buyers = buyers[:max_records]
-                
+
                 if buyers:
                     st.divider()
-                    st.subheader("🎯 Extracting Exact Numbers (Brahmgyaan)...")
+                    st.subheader(f"🎯 Extracting Exact Numbers ({category_choice} — {min_size})...")
                     progress = st.progress(0)
-                    
+
                     for idx, b in enumerate(buyers):
                         progress.progress((idx + 1) / len(buyers))
                         company = b.get("company_or_person", "")
                         current_num = b.get("phone_email", "")
-                        
+
                         if not is_valid_phone(current_num) and company:
                             st.write(f"Bypassing God Mode for: **{company}**...")
                             exact_num = master_number_bypass(company, target_loc)
                             b["phone_email"] = format_whatsapp(exact_num)
                         else:
                             b["phone_email"] = format_whatsapp(current_num)
-                            
+
                     st.session_state['hunted_buyers'] = buyers
-                    st.success("Hunt Complete!")
+                    st.success("Real Buyer Hunt Complete!")
                 else:
-                    st.error("Koi fresh data nahi mila. Checkbox hata ke try karein.")
+                    st.error("Koi fresh REAL buy lead nahi mila. Filters hata ke ya location badal ke try karo.")
             else:
                 st.error("No data found from search.")
 
     if "hunted_buyers" in st.session_state and st.session_state.hunted_buyers:
         st.divider()
-        st.subheader("🎯 Extracted Leads")
+        st.subheader("🎯 Extracted Real Buy Leads (Verified Intent)")
         df = pd.DataFrame(st.session_state.hunted_buyers)
         if not df.empty:
             st.dataframe(df, use_container_width=True)
@@ -317,24 +438,27 @@ with tab1:
                     try:
                         supabase.table("memory").insert({
                             "name": b.get("company_or_person", "Unknown"),
-                            "details": f"Product: {product_choice}, Loc: {b.get('location', '')}, Contact: {b.get('phone_email', '')}, Req: {b.get('requirement', '')}, Date: {b.get('date_posted', '')}"
+                            "details": f"Level: {b.get('buyer_level', category_choice)}, Grade: {min_size}, Loc: {b.get('location', '')}, Bulk: {b.get('bulk_quantity', '')}, Contact: {b.get('phone_email', '')}, Req: {b.get('requirement', '')}, Proof: {b.get('evidence_line', '')}, Date: {b.get('date_posted', '')}"
                         }).execute()
-                    except: pass
+                    except Exception:
+                        pass
                 st.success("Saved to Supabase!")
 
 with tab2:
     st.header("Quotation Generator 📝")
     quote_buyer = st.text_input("Buyer Name", key="q_buyer")
-    quote_product = st.selectbox("Product", ["Onion", "Banana"], key="q_prod")
+    quote_product = st.selectbox("Product", ["Onion", "Banana", "Spices"], key="q_prod")
     if quote_product == "Onion":
-        quote_size = st.selectbox("Size", ["25mm", "35mm", "45mm", "55mm+"], key="q_size")
+        quote_size = st.selectbox("Size", ["25mm", "35mm", "45mm", "55mm+"], index=3, key="q_size")
+    elif quote_product == "Banana":
+        quote_size = st.selectbox("Size", ["Super Quality", "Super Medium", "Medium"], key="q_size_banana")
     else:
-        quote_size = st.selectbox("Size", ["Small", "Medium", "Large"], key="q_size_banana")
+        quote_size = st.selectbox("Spices Type", ["Turmeric", "Red Chilli", "Coriander", "Cumin", "Black Pepper"], key="q_size_spices")
     quote_currency = st.selectbox("Type", ["INR", "USD"], key="q_curr")
     quote_rate = st.text_input("Rate", key="q_rate")
     if st.button("Generate Quotation", key="btn_quote"):
         if quote_buyer and quote_rate:
-            res = ask_ai(f"Quote {quote_buyer} for {quote_product} ({quote_size}), {quote_rate}/{quote_currency}. Exporter: {COMPANY_NAME}")
+            res = ask_ai(f"Quote {quote_buyer} for {quote_product} ({quote_size}), {quote_rate}/{quote_currency}. Payment: 30% Advance + 70% against LR. Exporter: {COMPANY_NAME}")
             if res: st.markdown(res)
 
 with tab3:
@@ -350,7 +474,7 @@ with tab4:
     memory_action = st.radio("Action", ["Save", "Ask"], key="mem_act")
     memory_name = st.text_input("Name/Query", key="mem_name")
     memory_details = st.text_area("Details (Save only)", key="mem_det")
-    
+
     if st.button("Submit", key="btn_mem"):
         if memory_action == "Save":
             supabase.table("memory").insert({"name": memory_name, "details": memory_details}).execute()
@@ -364,18 +488,18 @@ with tab4:
 with tab5:
     st.header("Invoice Generator 🧾")
     inv_buyer = st.text_input("Buyer Name", key="i_buyer")
-    inv_prod = st.selectbox("Product", ["Onion", "Banana"], key="i_prod")
-    inv_size = st.text_input("Size/Quality", key="i_size")
+    inv_prod = st.selectbox("Product", ["Onion", "Banana", "Spices"], key="i_prod")
+    inv_size = st.text_input("Size/Quality", key="i_size", value="55mm+")
     inv_qty = st.text_input("Quantity (Tons)", key="i_qty")
     inv_curr = st.selectbox("Type", ["INR", "USD"], key="i_curr")
     inv_rate = st.text_input("Rate", key="i_rate")
-    
+
     if st.button("Generate PDF", key="btn_pdf"):
         try:
             qty = float(inv_qty)
             rate = float(inv_rate)
             total = qty * 1000 * rate if inv_curr == "INR" else qty * rate
-            
+
             pdf = FPDF()
             pdf.add_page()
             pdf.set_font("Arial", "B", 16)
@@ -387,7 +511,8 @@ with tab5:
             pdf.cell(0, 9, txt=f"Qty: {qty} MT", ln=1)
             pdf.cell(0, 9, txt=f"Rate: {rate} {inv_curr}", ln=1)
             pdf.cell(0, 9, txt=f"Total: {total:,.2f}", ln=1)
-            
+            pdf.cell(0, 9, txt="Payment: 30% Advance + 70% against LR", ln=1)
+
             pdf_bytes = bytes(pdf.output(dest="S"))
             st.success("Invoice Generated!")
             st.download_button("Download PDF", data=pdf_bytes, file_name=f"Invoice_{inv_buyer}_{inv_prod}.pdf")
